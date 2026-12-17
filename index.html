@@ -1512,68 +1512,202 @@ body.modal-open { overflow: hidden; }
         w.src.stop(now + fade + 0.3);
       } catch (e) {}
     },
-    fanfare() {
+    /* ---------- Synthesis helpers ---------- */
+    tone(o) {
+      const ctx = this.ctx, t = o.start;
+      try {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.type = o.type || 'sine';
+        osc.frequency.setValueAtTime(o.f0, t);
+        if (o.f1 && o.f1 !== o.f0) osc.frequency.exponentialRampToValueAtTime(o.f1, t + (o.glide || o.dur * 0.6));
+        const peak = o.peak == null ? 0.12 : o.peak;
+        const atk = o.attack == null ? 0.015 : o.attack;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(peak, t + atk);
+        if (o.hold) g.gain.setValueAtTime(peak, t + o.hold);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+        let cur = osc;
+        if (o.filter) {
+          const f = ctx.createBiquadFilter();
+          f.type = o.filterType || 'lowpass';
+          f.frequency.value = o.filter;
+          f.Q.value = o.q == null ? 0.8 : o.q;
+          osc.connect(f); cur = f;
+        }
+        cur.connect(g); g.connect(this.master);
+        if (o.vibrato) {
+          const lfo = ctx.createOscillator(), lg = ctx.createGain();
+          lfo.frequency.value = o.vibratoRate || 6;
+          lg.gain.value = o.vibrato;
+          lfo.connect(lg); lg.connect(osc.frequency);
+          lfo.start(t); lfo.stop(t + o.dur + 0.05);
+        }
+        osc.start(t); osc.stop(t + o.dur + 0.05);
+      } catch (e) {}
+    },
+    bell(f, start, dur, peak) {
+      this.tone({ type: 'sine', f0: f, f1: f, start, dur, peak, attack: 0.006 });
+      this.tone({ type: 'sine', f0: f * 2.01, f1: f * 2.01, start, dur: dur * 0.62, peak: peak * 0.34, attack: 0.006 });
+      this.tone({ type: 'sine', f0: f * 3.02, f1: f * 3.02, start, dur: dur * 0.38, peak: peak * 0.12, attack: 0.006 });
+    },
+    brass(t, freqs, dur, peak) {
+      freqs.forEach(f => {
+        this.tone({ type: 'sawtooth', f0: f, f1: f, start: t, dur, peak, attack: 0.035, hold: dur * 0.45, filter: 1700, q: 0.7 });
+        this.tone({ type: 'sawtooth', f0: f * 1.005, f1: f * 1.005, start: t + 0.008, dur: dur * 0.92, peak: peak * 0.5, attack: 0.04, hold: dur * 0.4, filter: 1350, q: 0.7 });
+      });
+    },
+    boom(start, f0, f1, peak, dur) {
+      this.tone({ type: 'sine', f0, f1, start, dur, peak, attack: 0.012, glide: dur * 0.62 });
+    },
+    crash(start, dur, peak, hp = 3200) {
+      const ctx = this.ctx;
+      if (!this.noise || !ctx) return;
+      try {
+        const src = ctx.createBufferSource(); src.buffer = this.noise;
+        const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = hp;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.exponentialRampToValueAtTime(peak, start + 0.025);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+        src.connect(f); f.connect(g); g.connect(this.master);
+        src.start(start); src.stop(start + dur + 0.05);
+      } catch (e) {}
+    },
+    // Crowd cheer built from looped noise through vowel-like formant bands with a slow wobble
+    crowd(t0, dur, level, voices) {
+      const ctx = this.ctx;
+      if (!this.noise || !ctx) return;
+      const bands = [
+        { f: 620, q: 1.0, w: 1.0, det: 0 },
+        { f: 980, q: 1.3, w: 0.8, det: 0.07 },
+        { f: 480, q: 0.9, w: 0.9, det: 0.14 },
+        { f: 1380, q: 1.5, w: 0.62, det: 0.21 }
+      ];
+      for (let i = 0; i < voices; i++) {
+        try {
+          const c = bands[i % bands.length];
+          const start = t0 + 0.02 + c.det * 0.75 + i * 0.03;
+          const len = dur * (0.86 + 0.14 * ((i % 3) / 2));
+          const src = ctx.createBufferSource();
+          src.buffer = this.noise; src.loop = true; src.playbackRate.value = 0.74 + i * 0.11;
+          const bp1 = ctx.createBiquadFilter(); bp1.type = 'bandpass'; bp1.frequency.value = c.f; bp1.Q.value = c.q;
+          const bp2 = ctx.createBiquadFilter(); bp2.type = 'bandpass'; bp2.frequency.value = c.f * 2.1; bp2.Q.value = c.q * 1.4;
+          const hi = ctx.createGain(); hi.gain.value = 0.32;
+          const g = ctx.createGain();
+          const lvl = level * c.w * 0.6;
+          g.gain.setValueAtTime(0.0001, start);
+          g.gain.exponentialRampToValueAtTime(lvl, start + 0.14 + i * 0.025);
+          g.gain.setValueAtTime(lvl, start + len * 0.46);
+          g.gain.exponentialRampToValueAtTime(0.0001, start + len);
+          src.connect(bp1); bp1.connect(g);
+          src.connect(bp2); bp2.connect(hi); hi.connect(g);
+          g.connect(this.master);
+          const lfo = ctx.createOscillator(), lg = ctx.createGain();
+          lfo.frequency.value = 4.1 + i * 0.9; lg.gain.value = lvl * 0.16;
+          lfo.connect(lg); lg.connect(g.gain);
+          src.start(start); src.stop(start + len + 0.1);
+          lfo.start(start); lfo.stop(start + len + 0.1);
+        } catch (e) {}
+      }
+    },
+    whistle(t, f0, f1, peak, dur) {
+      this.tone({ type: 'sine', f0, f1, start: t, dur, peak, attack: 0.05, glide: dur * 0.5, vibrato: 22, vibratoRate: 5.5 });
+    },
+    // Clap texture: procedurally generated stereo buffer of many short decaying noise bursts
+    applause(t0, dur, density, level) {
+      const ctx = this.ctx;
+      if (!ctx) return;
+      try {
+        const sr = ctx.sampleRate, len = Math.floor(sr * dur);
+        const buf = ctx.createBuffer(2, len, sr);
+        const count = Math.floor(density * dur);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = buf.getChannelData(ch);
+          for (let c = 0; c < count; c++) {
+            const pos = Math.floor(Math.random() * (len - sr * 0.04));
+            const clapLen = Math.floor(sr * (0.006 + Math.random() * 0.013));
+            const swell = 0.35 + 0.65 * Math.sin(Math.PI * (pos / len) * (0.7 + 0.3 * Math.random()));
+            const amp = (0.3 + Math.random() * 0.7) * swell;
+            const decay = clapLen * 0.3;
+            for (let k = 0; k < clapLen && pos + k < len; k++) {
+              d[pos + k] += (Math.random() * 2 - 1) * amp * Math.exp(-k / decay);
+            }
+          }
+          let mx = 0;
+          for (let k = 0; k < len; k += 5) { const a = Math.abs(d[k]); if (a > mx) mx = a; }
+          if (mx > 0) { const norm = 0.92 / mx; for (let k = 0; k < len; k++) d[k] *= norm; }
+        }
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 650;
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2100; bp.Q.value = 0.55;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(level, t0 + 0.22);
+        g.gain.setValueAtTime(level, t0 + dur * 0.5);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        src.connect(hp); hp.connect(bp); bp.connect(g); g.connect(this.master);
+        src.start(t0);
+      } catch (e) {}
+    },
+    sparkle(t0, freqs, peak, spacing = 0.085, dur = 0.7) {
+      freqs.forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0 + i * spacing, dur, peak, attack: 0.012 }));
+    },
+    // Per-prize celebration: the higher the tier, the bigger the arrangement.
+    //   grand  : heavy boom + crash + brass + long C-major arpeggio + 4-voice crowd + 3 whistles + dense applause
+    //   first  : medium boom + one brass stab + F-major arpeggio + 3-voice cheer + 2 whistles + applause
+    //   second : soft thump + G-major bell arpeggio + brief 2-voice cheer + light applause
+    //   third  : D-major bell run + soft shimmer + sparse claps (no cheer)
+    //   lucky  : gentle two-note bell, no crowd
+    fanfare(prizeId = 'grand') {
       if (!soundOn) return;
       const ctx = this.ensure();
       if (!ctx) return;
+      const t0 = ctx.currentTime + 0.04;
       try {
-        const t0 = ctx.currentTime + 0.04;
-        // Low impact
-        const boom = ctx.createOscillator(), bg = ctx.createGain();
-        boom.type = 'sine';
-        boom.frequency.setValueAtTime(110, t0);
-        boom.frequency.exponentialRampToValueAtTime(42, t0 + 0.55);
-        bg.gain.setValueAtTime(0.0001, t0);
-        bg.gain.exponentialRampToValueAtTime(0.5, t0 + 0.015);
-        bg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.9);
-        boom.connect(bg); bg.connect(this.master);
-        boom.start(t0); boom.stop(t0 + 0.95);
-        // Crash shimmer
-        if (this.noise) {
-          const ns = ctx.createBufferSource(); ns.buffer = this.noise;
-          const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 3200;
-          const ng = ctx.createGain();
-          ng.gain.setValueAtTime(0.0001, t0);
-          ng.gain.exponentialRampToValueAtTime(0.26, t0 + 0.03);
-          ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.5);
-          ns.connect(hp); hp.connect(ng); ng.connect(this.master);
-          ns.start(t0); ns.stop(t0 + 1.6);
+        if (prizeId === 'grand') {
+          this.boom(t0, 112, 42, 0.5, 1.05);
+          this.crash(t0, 2.3, 0.24, 3000);
+          this.brass(t0 + 0.05, [523.25, 659.25, 783.99], 0.52, 0.07);
+          this.brass(t0 + 0.62, [587.33, 739.99, 880.0, 1174.66], 0.72, 0.075);
+          const arp = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 2093.0, 2637.02];
+          arp.forEach((f, i) => this.tone({ type: i < 3 ? 'triangle' : 'sine', f0: f, f1: f, start: t0 + 0.09 + i * 0.078, dur: 2.35 - i * 0.07, peak: i >= 6 ? 0.07 : 0.16, attack: 0.018 }));
+          [261.63, 329.63, 392.0, 523.25].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 3.2 - i * 0.03, peak: 0.06 - i * 0.004, attack: 0.25, hold: 0.9 - i * 0.05 }));
+          this.crowd(t0 + 0.1, 3.5, 0.5, 4);
+          this.whistle(t0 + 0.42, 940, 2050, 0.055, 0.62);
+          this.whistle(t0 + 0.92, 1080, 2280, 0.048, 0.54);
+          this.whistle(t0 + 1.48, 900, 1900, 0.038, 0.58);
+          this.applause(t0 + 0.08, 3.4, 150, 0.2);
+          this.sparkle(t0 + 0.55, [2093.0, 2637.02, 3135.96, 3520.0], 0.045, 0.09, 0.75);
+        } else if (prizeId === 'first') {
+          this.boom(t0, 100, 44, 0.38, 0.9);
+          this.crash(t0, 1.8, 0.18, 3200);
+          this.brass(t0 + 0.05, [349.23, 440.0, 523.25], 0.5, 0.065);
+          const arp = [349.23, 440.0, 523.25, 698.46, 880.0, 1046.5, 1396.91];
+          arp.forEach((f, i) => this.tone({ type: i < 3 ? 'triangle' : 'sine', f0: f, f1: f, start: t0 + 0.09 + i * 0.08, dur: 1.85 - i * 0.07, peak: i >= 6 ? 0.075 : 0.155, attack: 0.018 }));
+          [349.23, 523.25, 698.46].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 2.6 - i * 0.05, peak: 0.05 - i * 0.005, attack: 0.22, hold: 0.7 - i * 0.05 }));
+          this.crowd(t0 + 0.1, 2.7, 0.4, 3);
+          this.whistle(t0 + 0.38, 1000, 2120, 0.05, 0.58);
+          this.whistle(t0 + 1.0, 1150, 2320, 0.04, 0.48);
+          this.applause(t0 + 0.08, 2.6, 112, 0.16);
+          this.sparkle(t0 + 0.5, [2093.0, 2637.02, 3135.96], 0.04, 0.09, 0.7);
+        } else if (prizeId === 'second') {
+          this.boom(t0, 92, 50, 0.22, 0.5);
+          this.crash(t0, 1.0, 0.08, 3600);
+          const arp = [392.0, 493.88, 587.33, 783.99, 987.77, 1174.66];
+          arp.forEach((f, i) => this.bell(f, t0 + 0.05 + i * 0.088, 1.35 - i * 0.06, i === 5 ? 0.1 : 0.15));
+          [196.0, 293.66, 392.0].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 2.0 - i * 0.05, peak: 0.045 - i * 0.005, attack: 0.2, hold: 0.5 - i * 0.04 }));
+          this.crowd(t0 + 0.08, 1.6, 0.26, 2);
+          this.applause(t0 + 0.06, 1.9, 78, 0.13);
+        } else if (prizeId === 'third') {
+          const arp = [587.33, 739.99, 880.0, 1174.66];
+          arp.forEach((f, i) => this.bell(f, t0 + 0.03 + i * 0.09, 1.05 - i * 0.05, i === 3 ? 0.105 : 0.14));
+          this.crash(t0, 0.75, 0.05, 4200);
+          this.applause(t0 + 0.05, 1.25, 24, 0.075);
+        } else {
+          this.bell(880.0, t0, 1.0, 0.115);
+          this.bell(1318.51, t0 + 0.15, 1.05, 0.095);
+          this.tone({ type: 'sine', f0: 2637.02, f1: 2637.02, start: t0 + 0.32, dur: 0.65, peak: 0.03, attack: 0.015 });
         }
-        // Bright arpeggio
-        const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 2093.0];
-        notes.forEach((f, i) => {
-          const start = t0 + i * 0.072;
-          const dur = 1.6 - i * 0.06;
-          const o = ctx.createOscillator(), g = ctx.createGain();
-          o.type = i < 3 ? 'triangle' : 'sine';
-          o.frequency.setValueAtTime(f, start);
-          g.gain.setValueAtTime(0.0001, start);
-          g.gain.exponentialRampToValueAtTime(i === 6 ? 0.07 : 0.17, start + 0.02);
-          g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
-          o.connect(g); g.connect(this.master);
-          o.start(start); o.stop(start + dur + 0.05);
-        });
-        // Warm pad
-        [261.63, 329.63, 392.0, 523.25].forEach(f => {
-          const o = ctx.createOscillator(), g = ctx.createGain();
-          o.type = 'sine'; o.frequency.value = f;
-          g.gain.setValueAtTime(0.0001, t0);
-          g.gain.exponentialRampToValueAtTime(0.06, t0 + 0.25);
-          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.4);
-          o.connect(g); g.connect(this.master);
-          o.start(t0); o.stop(t0 + 2.5);
-        });
-        // Final sparkles
-        [2093.0, 2637.0, 3136.0].forEach((f, i) => {
-          const start = t0 + 0.46 + i * 0.09;
-          const o = ctx.createOscillator(), g = ctx.createGain();
-          o.type = 'sine'; o.frequency.setValueAtTime(f, start);
-          g.gain.setValueAtTime(0.0001, start);
-          g.gain.exponentialRampToValueAtTime(0.05, start + 0.015);
-          g.gain.exponentialRampToValueAtTime(0.0001, start + 0.75);
-          o.connect(g); g.connect(this.master);
-          o.start(start); o.stop(start + 0.8);
-        });
       } catch (e) {}
     },
     resetSweep() {
@@ -1982,7 +2116,7 @@ body.modal-open { overflow: hidden; }
     reelEl.classList.add('is-revealed');
     slotEls.forEach(el => { el.style.opacity = ''; el.style.filter = ''; el.classList.remove('is-front'); });
     Sound.stopWhoosh(0.07);
-    Sound.fanfare();
+    Sound.fanfare(sp.prizeId);
     triggerRevealFx();
     refreshUI({ newWinnerIndex: winners.length - 1 });
     if (!hasAnyRemaining()) setTimeout(() => { if (!hasAnyRemaining()) toast('全部奖项已揭晓，今晚幸运圆满收官'); }, 1300);
