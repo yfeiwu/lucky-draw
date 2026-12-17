@@ -1370,6 +1370,7 @@ body.modal-open { overflow: hidden; }
      ============================================================ */
   const Sound = {
     ctx: null, master: null, comp: null, noise: null, whoosh: null, lastWhooshAt: 0, unlocked: false,
+    crowdBus: null, verb: null, verbSend: null,
     ensure() {
       if (!soundOn) return null;
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -1379,21 +1380,42 @@ body.modal-open { overflow: hidden; }
           this.ctx = new AC();
           const ctx = this.ctx;
           this.master = ctx.createGain();
-          this.master.gain.value = 0.9;
+          this.master.gain.value = 0.92;
           this.comp = ctx.createDynamicsCompressor();
-          this.comp.threshold.value = -16;
-          this.comp.knee.value = 22;
-          this.comp.ratio.value = 4;
-          this.comp.attack.value = 0.004;
-          this.comp.release.value = 0.24;
+          this.comp.threshold.value = -15;
+          this.comp.knee.value = 16;
+          this.comp.ratio.value = 5;
+          this.comp.attack.value = 0.003;
+          this.comp.release.value = 0.22;
           this.master.connect(this.comp);
           this.comp.connect(ctx.destination);
-          const len = Math.floor(ctx.sampleRate * 2.2);
+          // Dedicated bus for the crowd cheer layers so voices, roar and claps sit together
+          this.crowdBus = ctx.createGain();
+          this.crowdBus.gain.value = 1.12;
+          this.crowdBus.connect(this.master);
+          // Short algorithmic hall reverb (exponentially decaying stereo noise IR) to add body
+          const irLen = Math.floor(ctx.sampleRate * 1.9);
+          const ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
+          for (let ch = 0; ch < 2; ch++) {
+            const d = ir.getChannelData(ch);
+            for (let i = 0; i < irLen; i++) {
+              const x = i / irLen;
+              d[i] = (Math.random() * 2 - 1) * Math.pow(1 - x, 2.6) * (i < 400 ? i / 400 : 1);
+            }
+          }
+          this.verb = ctx.createConvolver();
+          this.verb.buffer = ir;
+          this.verbSend = ctx.createGain();
+          this.verbSend.gain.value = 0.24;
+          this.master.connect(this.verbSend);
+          this.verbSend.connect(this.verb);
+          this.verb.connect(this.comp);
+          const len = Math.floor(ctx.sampleRate * 2.4);
           const buf = ctx.createBuffer(1, len, ctx.sampleRate);
           const data = buf.getChannelData(0);
           for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
           this.noise = buf;
-        } catch (e) { this.ctx = null; this.master = null; this.comp = null; return null; }
+        } catch (e) { this.ctx = null; this.master = null; this.comp = null; this.crowdBus = null; return null; }
       }
       if (this.ctx.state === 'suspended') {
         try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
@@ -1573,45 +1595,170 @@ body.modal-open { overflow: hidden; }
         src.start(start); src.stop(start + dur + 0.05);
       } catch (e) {}
     },
-    // Crowd cheer built from looped noise through vowel-like formant bands with a slow wobble
-    crowd(t0, dur, level, voices) {
+    /* ---------- Crowd engine ----------
+       Three layers, all synthesised live:
+         1. crowdVoice : one cheering person = sawtooth "glottal" source -> 3 parallel vowel formants,
+                         pitch lift + vibrato + tremolo + breath noise, placed in the stereo field.
+         2. crowdRoar  : the mass of the hall = stereo noise through crowd formant bands, with a
+                         rolling envelope that swells up and down several times (此起彼伏).
+         3. cheer      : schedules voices in successive waves on top of the rolling roar.            */
+    crowdVoice(t, opt) {
+      const ctx = this.ctx;
+      if (!ctx) return;
+      try {
+        const f0 = opt.f0, dur = opt.dur, level = opt.level, vowel = opt.vowel;
+        const src = ctx.createOscillator();
+        src.type = 'sawtooth';
+        // Pitch contour of a shout: quick lift, hold, then sag while it dies away
+        const rise = Math.min(0.16, dur * 0.16);
+        const up = 1.12 + Math.random() * 0.24;
+        const endF = f0 * (0.78 + Math.random() * 0.2);
+        src.frequency.setValueAtTime(f0, t);
+        src.frequency.exponentialRampToValueAtTime(f0 * up, t + rise);
+        src.frequency.exponentialRampToValueAtTime(f0 * up * 0.95, t + dur * 0.45);
+        src.frequency.exponentialRampToValueAtTime(endF, t + dur);
+        // Vibrato
+        const lfo = ctx.createOscillator(), lg = ctx.createGain();
+        lfo.frequency.value = 4.6 + Math.random() * 2.6;
+        lg.gain.value = f0 * (0.02 + Math.random() * 0.022);
+        lfo.connect(lg); lg.connect(src.frequency);
+        // Parallel vowel formants
+        const toneMix = ctx.createGain();
+        const fGains = [1.0, 0.68, 0.36];
+        const qs = [3.4, 5.2, 7.0];
+        for (let k = 0; k < 3; k++) {
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = vowel[k] * (0.92 + Math.random() * 0.16);
+          bp.Q.value = qs[k];
+          const g = ctx.createGain();
+          g.gain.value = fGains[k] * (0.8 + Math.random() * 0.4);
+          src.connect(bp); bp.connect(g); g.connect(toneMix);
+        }
+        // Breath / air layer through the second formant
+        if (this.noise) {
+          const ns = ctx.createBufferSource();
+          ns.buffer = this.noise; ns.loop = true;
+          ns.playbackRate.value = 0.9 + Math.random() * 0.4;
+          const nbp = ctx.createBiquadFilter();
+          nbp.type = 'bandpass'; nbp.frequency.value = vowel[1] * 1.08; nbp.Q.value = 1.3;
+          const ng = ctx.createGain(); ng.gain.value = 0.13;
+          ns.connect(nbp); nbp.connect(ng); ng.connect(toneMix);
+          ns.start(t); ns.stop(t + dur + 0.06);
+        }
+        // Envelope with a slight drop before release
+        const env = ctx.createGain();
+        const atk = 0.05 + Math.random() * 0.1;
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.exponentialRampToValueAtTime(level, t + atk);
+        env.gain.setValueAtTime(level, t + dur * 0.48);
+        env.gain.exponentialRampToValueAtTime(level * 0.8, t + dur * 0.78);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        // Tremolo
+        const trem = ctx.createOscillator(), tg = ctx.createGain();
+        trem.frequency.value = 3.2 + Math.random() * 2.8;
+        tg.gain.value = level * 0.15;
+        trem.connect(tg); tg.connect(env.gain);
+        toneMix.connect(env);
+        let last = env;
+        if (ctx.createStereoPanner) {
+          const pn = ctx.createStereoPanner();
+          pn.pan.value = opt.pan;
+          env.connect(pn); last = pn;
+        }
+        last.connect(this.crowdBus || this.master);
+        src.start(t); src.stop(t + dur + 0.06);
+        lfo.start(t); lfo.stop(t + dur + 0.06);
+        trem.start(t); trem.stop(t + dur + 0.06);
+      } catch (e) {}
+    },
+    // Mass roar: two decorrelated stereo noise beds through crowd formant bands, with a rolling swell envelope
+    crowdRoar(t0, dur, level) {
       const ctx = this.ctx;
       if (!this.noise || !ctx) return;
       const bands = [
-        { f: 620, q: 1.0, w: 1.0, det: 0 },
-        { f: 980, q: 1.3, w: 0.8, det: 0.07 },
-        { f: 480, q: 0.9, w: 0.9, det: 0.14 },
-        { f: 1380, q: 1.5, w: 0.62, det: 0.21 }
+        { f: 420, q: 0.7, w: 0.92 },
+        { f: 760, q: 0.9, w: 1.0 },
+        { f: 1220, q: 1.1, w: 0.82 },
+        { f: 1850, q: 1.3, w: 0.58 },
+        { f: 2700, q: 1.5, w: 0.36 }
       ];
-      for (let i = 0; i < voices; i++) {
+      for (let side = 0; side < 2; side++) {
         try {
-          const c = bands[i % bands.length];
-          const start = t0 + 0.02 + c.det * 0.75 + i * 0.03;
-          const len = dur * (0.86 + 0.14 * ((i % 3) / 2));
           const src = ctx.createBufferSource();
-          src.buffer = this.noise; src.loop = true; src.playbackRate.value = 0.74 + i * 0.11;
-          const bp1 = ctx.createBiquadFilter(); bp1.type = 'bandpass'; bp1.frequency.value = c.f; bp1.Q.value = c.q;
-          const bp2 = ctx.createBiquadFilter(); bp2.type = 'bandpass'; bp2.frequency.value = c.f * 2.1; bp2.Q.value = c.q * 1.4;
-          const hi = ctx.createGain(); hi.gain.value = 0.32;
-          const g = ctx.createGain();
-          const lvl = level * c.w * 0.6;
-          g.gain.setValueAtTime(0.0001, start);
-          g.gain.exponentialRampToValueAtTime(lvl, start + 0.14 + i * 0.025);
-          g.gain.setValueAtTime(lvl, start + len * 0.46);
-          g.gain.exponentialRampToValueAtTime(0.0001, start + len);
-          src.connect(bp1); bp1.connect(g);
-          src.connect(bp2); bp2.connect(hi); hi.connect(g);
-          g.connect(this.master);
-          const lfo = ctx.createOscillator(), lg = ctx.createGain();
-          lfo.frequency.value = 4.1 + i * 0.9; lg.gain.value = lvl * 0.16;
-          lfo.connect(lg); lg.connect(g.gain);
-          src.start(start); src.stop(start + len + 0.1);
-          lfo.start(start); lfo.stop(start + len + 0.1);
+          src.buffer = this.noise; src.loop = true;
+          src.playbackRate.value = side ? 1.09 : 0.91;
+          const mix = ctx.createGain(); mix.gain.value = 0.36;
+          bands.forEach(b => {
+            const bp = ctx.createBiquadFilter();
+            bp.type = 'bandpass';
+            bp.frequency.value = b.f * (side ? 1.07 : 0.94);
+            bp.Q.value = b.q;
+            const g = ctx.createGain(); g.gain.value = b.w;
+            src.connect(bp); bp.connect(g); g.connect(mix);
+          });
+          const env = ctx.createGain();
+          const n = Math.max(2, Math.round(dur / 0.8));
+          const step = dur / n;
+          env.gain.setValueAtTime(0.0001, t0);
+          for (let i = 0; i < n; i++) {
+            const s = t0 + i * step;
+            const shape = 0.56 + 0.44 * Math.sin(i * 1.9 + (side ? 2.2 : 0.4));
+            const pk = Math.max(0.001, level * shape * (i === 0 ? 1.15 : 1) * (0.88 + Math.random() * 0.24));
+            const tr = Math.max(0.001, pk * 0.26);
+            env.gain.exponentialRampToValueAtTime(pk, s + step * 0.3);
+            env.gain.exponentialRampToValueAtTime(tr, s + step * 0.85);
+          }
+          env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+          mix.connect(env);
+          let last = env;
+          if (ctx.createStereoPanner) {
+            const pn = ctx.createStereoPanner();
+            pn.pan.value = side ? 0.58 : -0.58;
+            env.connect(pn); last = pn;
+          }
+          last.connect(this.crowdBus || this.master);
+          src.start(t0); src.stop(t0 + dur + 0.1);
         } catch (e) {}
       }
     },
+    // Layered cheer: rolling roar bed + waves of individual voices arriving one after another
+    cheer(t0, dur, level, voices, waves) {
+      this.crowdRoar(t0, dur, level * 0.95);
+      const kinds = [
+        { v: [560, 1820, 2650], p: [190, 300], w: 1.15 },  // yeah
+        { v: [470, 900, 2550], p: [170, 255], w: 1.0 },    // oh
+        { v: [620, 1950, 2700], p: [210, 320], w: 1.05 },  // hey
+        { v: [330, 800, 2350], p: [230, 370], w: 0.95 }    // woo
+      ];
+      const step = dur / waves;
+      const perWave = Math.max(1, Math.round(voices / waves));
+      for (let w = 0; w < waves; w++) {
+        const wStart = t0 + w * step + (w === 0 ? 0.02 : 0.05);
+        const waveLevel = level * (w === 0 ? 1.22 : 0.86 + 0.36 * (0.5 + 0.5 * Math.sin(w * 2.2 + 1.1)));
+        for (let i = 0; i < perWave; i++) {
+          const kind = kinds[Math.floor(Math.random() * kinds.length)];
+          const f0 = kind.p[0] + Math.random() * (kind.p[1] - kind.p[0]);
+          const start = wStart + Math.random() * (step * 0.3);
+          const vDur = Math.min(dur - (start - t0) - 0.05, 0.85 + Math.random() * 0.95);
+          if (vDur < 0.35) continue;
+          this.crowdVoice(start, {
+            f0,
+            dur: vDur,
+            vowel: kind.v,
+            pan: (Math.random() * 2 - 1) * 0.86,
+            level: waveLevel * kind.w * (0.08 + Math.random() * 0.055)
+          });
+        }
+      }
+    },
+    // Legacy entry kept for callers: params map onto the new layered cheer
+    crowd(t0, dur, level, voices) {
+      this.cheer(t0, dur, level * 1.6, voices * 2, Math.max(1, Math.round(dur / 0.9)));
+    },
     whistle(t, f0, f1, peak, dur) {
       this.tone({ type: 'sine', f0, f1, start: t, dur, peak, attack: 0.05, glide: dur * 0.5, vibrato: 22, vibratoRate: 5.5 });
+      this.tone({ type: 'sine', f0: f0 * 2, f1: f1 * 2, start: t, dur: dur * 0.8, peak: peak * 0.2, attack: 0.06, glide: dur * 0.4, vibrato: 30, vibratoRate: 5.5 });
     },
     // Clap texture: procedurally generated stereo buffer of many short decaying noise bursts
     applause(t0, dur, density, level) {
@@ -1625,7 +1772,7 @@ body.modal-open { overflow: hidden; }
           const d = buf.getChannelData(ch);
           for (let c = 0; c < count; c++) {
             const pos = Math.floor(Math.random() * (len - sr * 0.04));
-            const clapLen = Math.floor(sr * (0.006 + Math.random() * 0.013));
+            const clapLen = Math.floor(sr * (0.007 + Math.random() * 0.015));
             const swell = 0.35 + 0.65 * Math.sin(Math.PI * (pos / len) * (0.7 + 0.3 * Math.random()));
             const amp = (0.3 + Math.random() * 0.7) * swell;
             const decay = clapLen * 0.3;
@@ -1635,17 +1782,18 @@ body.modal-open { overflow: hidden; }
           }
           let mx = 0;
           for (let k = 0; k < len; k += 5) { const a = Math.abs(d[k]); if (a > mx) mx = a; }
-          if (mx > 0) { const norm = 0.92 / mx; for (let k = 0; k < len; k++) d[k] *= norm; }
+          if (mx > 0) { const norm = 0.94 / mx; for (let k = 0; k < len; k++) d[k] *= norm; }
         }
         const src = ctx.createBufferSource(); src.buffer = buf;
-        const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 650;
-        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2100; bp.Q.value = 0.55;
+        const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 520;
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1900; bp.Q.value = 0.5;
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(level, t0 + 0.22);
-        g.gain.setValueAtTime(level, t0 + dur * 0.5);
+        g.gain.exponentialRampToValueAtTime(level, t0 + 0.2);
+        g.gain.setValueAtTime(level, t0 + dur * 0.55);
+        g.gain.exponentialRampToValueAtTime(level * 0.85, t0 + dur * 0.8);
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-        src.connect(hp); hp.connect(bp); bp.connect(g); g.connect(this.master);
+        src.connect(hp); hp.connect(bp); bp.connect(g); g.connect(this.crowdBus || this.master);
         src.start(t0);
       } catch (e) {}
     },
@@ -1653,11 +1801,11 @@ body.modal-open { overflow: hidden; }
       freqs.forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0 + i * spacing, dur, peak, attack: 0.012 }));
     },
     // Per-prize celebration: the higher the tier, the bigger the arrangement.
-    //   grand  : heavy boom + crash + brass + long C-major arpeggio + 4-voice crowd + 3 whistles + dense applause
-    //   first  : medium boom + one brass stab + F-major arpeggio + 3-voice cheer + 2 whistles + applause
-    //   second : soft thump + G-major bell arpeggio + brief 2-voice cheer + light applause
-    //   third  : D-major bell run + soft shimmer + sparse claps (no cheer)
-    //   lucky  : gentle two-note bell, no crowd
+    //   grand  : heavy boom + crash + double brass + long C-major arpeggio + 5-wave cheer (26 voices) + 6 whistles + dense applause
+    //   first  : medium boom + brass stab + F-major arpeggio + 4-wave cheer (18 voices) + 4 whistles + applause
+    //   second : soft thump + G-major bell arpeggio + 3-wave cheer (10 voices) + 2 whistles + light applause
+    //   third  : D-major bell run + 2-wave cheer (5 voices) + claps
+    //   lucky  : warm A-major bell chime + soft pad, no crowd
     fanfare(prizeId = 'grand') {
       if (!soundOn) return;
       const ctx = this.ensure();
@@ -1665,48 +1813,58 @@ body.modal-open { overflow: hidden; }
       const t0 = ctx.currentTime + 0.04;
       try {
         if (prizeId === 'grand') {
-          this.boom(t0, 112, 42, 0.5, 1.05);
-          this.crash(t0, 2.3, 0.24, 3000);
-          this.brass(t0 + 0.05, [523.25, 659.25, 783.99], 0.52, 0.07);
-          this.brass(t0 + 0.62, [587.33, 739.99, 880.0, 1174.66], 0.72, 0.075);
+          this.boom(t0, 118, 40, 0.68, 1.18);
+          this.crash(t0, 2.9, 0.33, 2800);
+          this.brass(t0 + 0.05, [523.25, 659.25, 783.99], 0.52, 0.098);
+          this.brass(t0 + 0.62, [587.33, 739.99, 880.0, 1174.66], 0.74, 0.105);
           const arp = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 2093.0, 2637.02];
-          arp.forEach((f, i) => this.tone({ type: i < 3 ? 'triangle' : 'sine', f0: f, f1: f, start: t0 + 0.09 + i * 0.078, dur: 2.35 - i * 0.07, peak: i >= 6 ? 0.07 : 0.16, attack: 0.018 }));
-          [261.63, 329.63, 392.0, 523.25].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 3.2 - i * 0.03, peak: 0.06 - i * 0.004, attack: 0.25, hold: 0.9 - i * 0.05 }));
-          this.crowd(t0 + 0.1, 3.5, 0.5, 4);
-          this.whistle(t0 + 0.42, 940, 2050, 0.055, 0.62);
-          this.whistle(t0 + 0.92, 1080, 2280, 0.048, 0.54);
-          this.whistle(t0 + 1.48, 900, 1900, 0.038, 0.58);
-          this.applause(t0 + 0.08, 3.4, 150, 0.2);
-          this.sparkle(t0 + 0.55, [2093.0, 2637.02, 3135.96, 3520.0], 0.045, 0.09, 0.75);
+          arp.forEach((f, i) => this.tone({ type: i < 3 ? 'triangle' : 'sine', f0: f, f1: f, start: t0 + 0.09 + i * 0.078, dur: 2.55 - i * 0.07, peak: i >= 6 ? 0.09 : 0.2, attack: 0.018 }));
+          [261.63, 329.63, 392.0, 523.25, 659.25].forEach((f, i) => this.tone({ type: 'sawtooth', f0: f, f1: f, start: t0, dur: 3.4 - i * 0.04, peak: 0.062 - i * 0.005, attack: 0.28, hold: 1.0 - i * 0.06, filter: 900, q: 0.6 }));
+          this.cheer(t0 + 0.06, 4.8, 1.06, 32, 5);
+          this.whistle(t0 + 0.4, 920, 2100, 0.085, 0.66);
+          this.whistle(t0 + 0.86, 1080, 2380, 0.078, 0.6);
+          this.whistle(t0 + 1.35, 860, 1950, 0.07, 0.62);
+          this.whistle(t0 + 2.0, 1020, 2280, 0.065, 0.6);
+          this.whistle(t0 + 2.7, 1160, 2500, 0.055, 0.56);
+          this.whistle(t0 + 3.35, 960, 2050, 0.048, 0.52);
+          this.applause(t0 + 0.08, 4.7, 240, 0.35);
+          this.sparkle(t0 + 0.55, [2093.0, 2637.02, 3135.96, 3520.0], 0.06, 0.09, 0.8);
         } else if (prizeId === 'first') {
-          this.boom(t0, 100, 44, 0.38, 0.9);
-          this.crash(t0, 1.8, 0.18, 3200);
-          this.brass(t0 + 0.05, [349.23, 440.0, 523.25], 0.5, 0.065);
+          this.boom(t0, 104, 42, 0.48, 0.95);
+          this.crash(t0, 2.0, 0.22, 3100);
+          this.brass(t0 + 0.05, [349.23, 440.0, 523.25], 0.5, 0.086);
+          this.brass(t0 + 0.5, [349.23, 440.0, 698.46], 0.56, 0.078);
           const arp = [349.23, 440.0, 523.25, 698.46, 880.0, 1046.5, 1396.91];
-          arp.forEach((f, i) => this.tone({ type: i < 3 ? 'triangle' : 'sine', f0: f, f1: f, start: t0 + 0.09 + i * 0.08, dur: 1.85 - i * 0.07, peak: i >= 6 ? 0.075 : 0.155, attack: 0.018 }));
-          [349.23, 523.25, 698.46].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 2.6 - i * 0.05, peak: 0.05 - i * 0.005, attack: 0.22, hold: 0.7 - i * 0.05 }));
-          this.crowd(t0 + 0.1, 2.7, 0.4, 3);
-          this.whistle(t0 + 0.38, 1000, 2120, 0.05, 0.58);
-          this.whistle(t0 + 1.0, 1150, 2320, 0.04, 0.48);
-          this.applause(t0 + 0.08, 2.6, 112, 0.16);
-          this.sparkle(t0 + 0.5, [2093.0, 2637.02, 3135.96], 0.04, 0.09, 0.7);
+          arp.forEach((f, i) => this.tone({ type: i < 3 ? 'triangle' : 'sine', f0: f, f1: f, start: t0 + 0.09 + i * 0.08, dur: 1.95 - i * 0.07, peak: i >= 6 ? 0.085 : 0.175, attack: 0.018 }));
+          [349.23, 523.25, 698.46, 880.0].forEach((f, i) => this.tone({ type: 'sawtooth', f0: f, f1: f, start: t0, dur: 2.8 - i * 0.05, peak: 0.055 - i * 0.006, attack: 0.24, hold: 0.75 - i * 0.05, filter: 850, q: 0.6 }));
+          this.cheer(t0 + 0.06, 3.7, 0.86, 20, 4);
+          this.whistle(t0 + 0.38, 1000, 2180, 0.075, 0.6);
+          this.whistle(t0 + 0.95, 1160, 2400, 0.065, 0.54);
+          this.whistle(t0 + 1.6, 900, 2000, 0.058, 0.56);
+          this.whistle(t0 + 2.3, 1080, 2280, 0.05, 0.52);
+          this.applause(t0 + 0.08, 3.5, 180, 0.28);
+          this.sparkle(t0 + 0.5, [2093.0, 2637.02, 3135.96], 0.05, 0.09, 0.72);
         } else if (prizeId === 'second') {
-          this.boom(t0, 92, 50, 0.22, 0.5);
-          this.crash(t0, 1.0, 0.08, 3600);
+          this.boom(t0, 96, 48, 0.34, 0.62);
+          this.crash(t0, 1.15, 0.11, 3500);
           const arp = [392.0, 493.88, 587.33, 783.99, 987.77, 1174.66];
-          arp.forEach((f, i) => this.bell(f, t0 + 0.05 + i * 0.088, 1.35 - i * 0.06, i === 5 ? 0.1 : 0.15));
-          [196.0, 293.66, 392.0].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 2.0 - i * 0.05, peak: 0.045 - i * 0.005, attack: 0.2, hold: 0.5 - i * 0.04 }));
-          this.crowd(t0 + 0.08, 1.6, 0.26, 2);
-          this.applause(t0 + 0.06, 1.9, 78, 0.13);
+          arp.forEach((f, i) => this.bell(f, t0 + 0.05 + i * 0.088, 1.45 - i * 0.06, i === 5 ? 0.14 : 0.19));
+          [196.0, 293.66, 392.0, 587.33].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 2.2 - i * 0.05, peak: 0.055 - i * 0.006, attack: 0.2, hold: 0.55 - i * 0.04 }));
+          this.cheer(t0 + 0.06, 2.6, 0.68, 12, 3);
+          this.whistle(t0 + 0.5, 1050, 2250, 0.042, 0.44);
+          this.whistle(t0 + 1.25, 1180, 2350, 0.036, 0.42);
+          this.applause(t0 + 0.06, 2.5, 132, 0.22);
         } else if (prizeId === 'third') {
-          const arp = [587.33, 739.99, 880.0, 1174.66];
-          arp.forEach((f, i) => this.bell(f, t0 + 0.03 + i * 0.09, 1.05 - i * 0.05, i === 3 ? 0.105 : 0.14));
-          this.crash(t0, 0.75, 0.05, 4200);
-          this.applause(t0 + 0.05, 1.25, 24, 0.075);
+          const arp = [587.33, 659.25, 739.99, 880.0, 987.77, 1174.66];
+          arp.forEach((f, i) => this.bell(f, t0 + 0.03 + i * 0.085, 1.25 - i * 0.05, i === 5 ? 0.15 : 0.2));
+          this.crash(t0, 0.85, 0.08, 4100);
+          this.cheer(t0 + 0.05, 1.8, 0.68, 8, 2);
+          this.applause(t0 + 0.05, 1.75, 92, 0.2);
         } else {
-          this.bell(880.0, t0, 1.0, 0.115);
-          this.bell(1318.51, t0 + 0.15, 1.05, 0.095);
-          this.tone({ type: 'sine', f0: 2637.02, f1: 2637.02, start: t0 + 0.32, dur: 0.65, peak: 0.03, attack: 0.015 });
+          const arp = [880.0, 1108.73, 1318.51, 1760.0];
+          arp.forEach((f, i) => this.bell(f, t0 + i * 0.085, 1.4 - i * 0.08, i === 3 ? 0.135 : 0.17));
+          [440.0, 659.25].forEach((f, i) => this.tone({ type: 'sine', f0: f, f1: f, start: t0, dur: 2.0 - i * 0.12, peak: 0.055 - i * 0.007, attack: 0.2, hold: 0.5 }));
+          this.tone({ type: 'sine', f0: 2637.02, f1: 2637.02, start: t0 + 0.4, dur: 0.8, peak: 0.042, attack: 0.015 });
         }
       } catch (e) {}
     },
