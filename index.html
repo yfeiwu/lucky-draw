@@ -971,16 +971,16 @@ body.modal-open { overflow: hidden; }
         <div class="eyebrow">
           <span class="line"></span>
           <i class="tier-dot"></i>
-          <em id="stageEn">GRAND PRIZE</em>
+          <em id="stageEn">LUCKY PRIZE</em>
           <b>·</b>
-          <span class="cn" id="stageEyebrowCn">终极大奖</span>
+          <span class="cn" id="stageEyebrowCn">福气满满</span>
           <span class="line"></span>
         </div>
-        <h1 id="stageName">特等奖</h1>
+        <h1 id="stageName">幸运奖</h1>
         <div class="stage-sub">
-          <span class="rem">剩余 <b id="stageRemaining">1</b> 席</span>
+          <span class="rem">剩余 <b id="stageRemaining">20</b> 席</span>
           <span class="dot">·</span>
-          <span id="stageTagline">终极大奖，压轴登场</span>
+          <span id="stageTagline">福气满满，惊喜相伴</span>
         </div>
       </div>
 
@@ -1080,7 +1080,7 @@ body.modal-open { overflow: hidden; }
       <section class="form-section">
         <div class="form-label-row">
           <div class="form-label">奖项席位</div>
-          <div class="form-hint">数字键 1–5 可快速切换奖项；席位为 0 表示不开放该奖项</div>
+          <div class="form-hint">数字键 1–5 可快速切换奖项；席位为 0 表示不开放该奖项；抽取顺序自幸运奖逐级向上至特等奖</div>
         </div>
         <div class="prize-edit-grid" id="prizeEditGrid"></div>
         <div class="form-summary">
@@ -1149,6 +1149,7 @@ body.modal-open { overflow: hidden; }
   const CENTER = 3;
   const DELTA = 0.48;
 
+  // 面板按奖项层级从高到低展示；默认抽取顺序自下而上：幸运奖 → 三等奖 → 二等奖 → 一等奖 → 特等奖
   const PRIZE_DEFS = [
     { id: 'grand', name: '特等奖', en: 'GRAND PRIZE', eyebrow: '终极大奖', tagline: '终极大奖，压轴登场', color: '#FFD27A', icon: 'crown' },
     { id: 'first', name: '一等奖', en: 'FIRST PRIZE', eyebrow: '荣耀之选', tagline: '荣耀时刻，好运加冕', color: '#FFA68F', icon: 'diamond' },
@@ -1221,7 +1222,7 @@ body.modal-open { overflow: hidden; }
      ============================================================ */
   let settings = { brandCn: '星曜之夜', brandEn: 'ANNUAL GALA 2027', participants: [], prizeCounts: { ...DEFAULT_COUNTS } };
   let winners = [];
-  let activePrizeId = 'grand';
+  let activePrizeId = 'lucky';
   let soundOn = true;
 
   let mode = 'idle';             // idle | spinning | revealed
@@ -1344,12 +1345,17 @@ body.modal-open { overflow: hidden; }
     return Math.max(0, total - getDrawn(prizeId));
   }
   function hasAnyRemaining() { return PRIZE_DEFS.some(d => getRemaining(d.id) > 0); }
-  function firstAvailablePrize() { return PRIZE_DEFS.find(d => getRemaining(d.id) > 0) || null; }
+  function firstAvailablePrize() {
+    for (let i = PRIZE_DEFS.length - 1; i >= 0; i--) {
+      if (getRemaining(PRIZE_DEFS[i].id) > 0) return PRIZE_DEFS[i];
+    }
+    return null;
+  }
   function getNextAvailablePrize(afterId) {
     const idx = PRIZE_DEFS.findIndex(d => d.id === afterId);
     const base = idx < 0 ? -1 : idx;
     for (let k = 1; k <= PRIZE_DEFS.length; k++) {
-      const p = PRIZE_DEFS[mod(base + k, PRIZE_DEFS.length)];
+      const p = PRIZE_DEFS[mod(base - k, PRIZE_DEFS.length)];
       if (p.id !== afterId && getRemaining(p.id) > 0) return p;
     }
     return null;
@@ -2001,10 +2007,10 @@ body.modal-open { overflow: hidden; }
     if (mode !== 'spinning' && mode !== 'revealed') {
       if (!cur || getRemaining(cur.id) <= 0) {
         const next = firstAvailablePrize();
-        activePrizeId = next ? next.id : (cur ? cur.id : 'grand');
+        activePrizeId = next ? next.id : (cur ? cur.id : 'lucky');
       }
     } else if (!cur) {
-      activePrizeId = 'grand';
+      activePrizeId = 'lucky';
     }
   }
   function renderStageMeta() {
@@ -2313,7 +2319,7 @@ body.modal-open { overflow: hidden; }
     const cur = getPrizeDef(activePrizeId);
     if (!cur || getRemaining(cur.id) <= 0) {
       const next = firstAvailablePrize();
-      activePrizeId = next ? next.id : 'grand';
+      activePrizeId = next ? next.id : 'lucky';
     }
     reelPool = getEligible();
     cursor = reelPool.length ? secureRandomInt(reelPool.length) : 0;
@@ -2348,7 +2354,7 @@ body.modal-open { overflow: hidden; }
     reelEl.classList.remove('is-revealed');
     slotEls.forEach(el => { el.classList.remove('is-winner', 'is-front'); el.style.opacity = ''; el.style.filter = ''; });
     const next = firstAvailablePrize();
-    activePrizeId = next ? next.id : PRIZE_DEFS[0].id;
+    activePrizeId = next ? next.id : 'lucky';
     reelPool = getEligible();
     cursor = reelPool.length ? secureRandomInt(reelPool.length) : 0;
     reelEl._emptyFor = null;
@@ -2598,7 +2604,7 @@ body.modal-open { overflow: hidden; }
     prizeListEl = $('prizeList');
     feedEl = $('feed');
 
-    activePrizeId = (firstAvailablePrize() || PRIZE_DEFS[0]).id;
+    activePrizeId = (firstAvailablePrize() || PRIZE_MAP.lucky).id;
 
     buildTicks();
     buildSlots();
