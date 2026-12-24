@@ -1,12 +1,12 @@
 # 中国瑞达 · 年会幸运抽奖
 
-[English](README.en.md) · [项目介绍](ABOUT.md) · [在线体验](https://yfeiwu.github.io/lucky-draw/)
+[English](README.en.md) · [项目介绍](docs/ABOUT.md) · [在线体验](https://yfeiwu.github.io/lucky-draw/)
 
 面向年会大屏的中国瑞达风格抽奖网页。单文件运行，支持离线使用。
 
-![深色模式](preview.webp)
+![深色模式](docs/images/preview.webp)
 
-![浅色模式](preview-light.webp)
+![浅色模式](docs/images/preview-light.webp)
 
 ## 功能
 
@@ -46,4 +46,18 @@ CSV 支持 UTF-8、UTF-16 和 GB18030。旧版 `.xls` 请另存为 `.xlsx`。单
 
 名单、设置和中奖记录保存在当前浏览器的本地存储中。导入的文件在浏览器内处理。默认名单仅供演示，请在正式活动前替换。
 
-`index.html` 已内嵌 Logo 和所需样式、脚本。`china-rida-logo.svg` 为独立透明标识，深色页头使用浅蓝字标以保持可读性。
+`index.html` 已内嵌 Logo 和所需样式、脚本。[china-rida-logo.svg](assets/china-rida-logo.svg) 为独立透明标识，深色页头使用浅蓝字标以保持可读性。
+
+## 文件结构
+
+```text
+index.html                 抽奖页面
+README.md                  中文使用说明
+README.en.md               English guide
+assets/
+  china-rida-logo.svg      独立矢量标识
+docs/
+  ABOUT.md                 中文项目介绍
+  ABOUT.en.md              English overview
+  images/                  当前与历史界面预览
+```

@@ -1,6 +1,6 @@
 # 关于中国瑞达年会幸运抽奖
 
-[English](ABOUT.en.md) · [项目首页](README.md) · [在线体验](https://yfeiwu.github.io/lucky-draw/)
+[English](ABOUT.en.md) · [项目首页](../README.md) · [在线体验](https://yfeiwu.github.io/lucky-draw/)
 
 这是面向中国瑞达年会现场的独立抽奖网页，采用瑞达标识、深蓝与红色视觉风格，适合在大屏上展示奖项和中奖结果。
 

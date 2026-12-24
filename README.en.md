@@ -1,12 +1,12 @@
 # China Rida Annual Gala Lucky Draw
 
-[简体中文](README.md) · [About](ABOUT.en.md) · [Live demo](https://yfeiwu.github.io/lucky-draw/)
+[简体中文](README.md) · [About](docs/ABOUT.en.md) · [Live demo](https://yfeiwu.github.io/lucky-draw/)
 
 A standalone lucky draw webpage branded for China Rida's annual gala and designed for large displays. It also runs offline.
 
-![Dark theme](preview.webp)
+![Dark theme](docs/images/preview.webp)
 
-![Light theme](preview-light.webp)
+![Light theme](docs/images/preview-light.webp)
 
 ## Features
 
@@ -46,4 +46,18 @@ Set a prize tier to zero seats to hide it from the draw page. It can be enabled 
 
 The roster, settings, and results are stored in the current browser's local storage. Imported files are processed in the browser. Replace the sample roster before the event.
 
-`index.html` includes the logo, styles, and scripts. `china-rida-logo.svg` is the standalone transparent logo. The dark header uses a lighter wordmark for readability.
+`index.html` includes the logo, styles, and scripts. [china-rida-logo.svg](assets/china-rida-logo.svg) is the standalone transparent logo. The dark header uses a lighter wordmark for readability.
+
+## Project structure
+
+```text
+index.html                 Draw page
+README.md                  Chinese guide
+README.en.md               English guide
+assets/
+  china-rida-logo.svg      Standalone vector logo
+docs/
+  ABOUT.md                 Chinese overview
+  ABOUT.en.md              English overview
+  images/                  Current and historical previews
+```

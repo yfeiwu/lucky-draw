@@ -1,6 +1,6 @@
 # About China Rida Annual Gala Lucky Draw
 
-[简体中文](ABOUT.md) · [README](README.en.md) · [Live demo](https://yfeiwu.github.io/lucky-draw/)
+[简体中文](ABOUT.md) · [README](../README.en.md) · [Live demo](https://yfeiwu.github.io/lucky-draw/)
 
 This standalone webpage is designed for the China Rida annual gala. It uses the China Rida logo and a navy and red palette to display prizes and winners on a large screen.
 
