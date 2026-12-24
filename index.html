@@ -1072,6 +1072,22 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
 .stage.has-no-prizes .core { visibility: hidden; }
 .stage.has-no-prizes .stage-empty { display: flex; }
 .stage.has-no-prizes .stage-sub .rem, .stage.has-no-prizes .stage-sub .dot { display: none; }
+
+.roster-tools, .roster-import-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.roster-tools .btn, .roster-import-actions .btn { height: 34px; padding: 0 12px; font-size: 12px; border-radius: 9px; }
+.roster-template { color: #8ec6ef; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.roster-tools select { max-width: 220px; padding: 6px 9px; border-radius: 8px; border: 1px solid #7897ad; background: transparent; color: inherit; }
+.roster-tools select option { color: #18344d; background: #fff; }
+.roster-import-status { color: var(--muted); font-size: 12px; }
+.roster-import-status:empty { display: none; }
+.roster-import-status.is-error { color: #ffaaa9; }
+.roster-import-panel { padding: 12px; border: 1px solid #668ca8; border-radius: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.roster-import-panel[hidden], .roster-tools select[hidden] { display: none; }
+html[data-theme="light"] .roster-template { color: #245d86; }
+html[data-theme="light"] .roster-import-status.is-error { color: #a52634; }
+html[data-theme="light"] .roster-import-panel { border-color: #b6d1e3; background: #eef6fb; }
+.storage-warning { position: fixed; z-index: 150; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: max-content; max-width: 92vw; padding: 10px 14px; border-radius: 10px; background: #fff1dc; color: #763d0d; border: 1px solid #d49b55; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
+.storage-warning button { flex: none; text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -1272,8 +1288,23 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
           <div class="form-label">参与名单</div>
           <span class="count-badge" id="rosterCount">已识别 60 人</span>
         </div>
+        <div class="roster-tools">
+          <button class="btn btn-ghost" id="rosterImportBtn" type="button">导入 CSV / Excel</button>
+          <button class="roster-template" id="rosterTemplate" type="button">下载 CSV 模板</button>
+          <input id="rosterFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+          <select id="rosterSheet" aria-label="选择 Excel 工作表" hidden></select>
+        </div>
+        <div class="roster-import-status" id="rosterImportStatus" role="status"></div>
+        <div class="roster-import-panel" id="rosterImportPanel" hidden>
+          <div id="rosterImportPreview"></div>
+          <div class="roster-import-actions">
+            <button class="btn btn-ghost" type="button" id="rosterReplace">替换名单</button>
+            <button class="btn btn-ghost" type="button" id="rosterAppend">追加名单</button>
+            <button class="roster-template" type="button" id="rosterCancel">取消</button>
+          </div>
+        </div>
         <textarea class="roster-input" id="inputRoster" spellcheck="false" placeholder="每行一位参与者，格式：姓名,部门&#10;例如：陈嘉宁,技术研发部"></textarea>
-        <div class="form-hint">每行一位，使用逗号分隔姓名与部门；未填写部门时默认记为“年会嘉宾”。重复的“姓名 + 部门”会自动合并。</div>
+        <div class="form-hint">支持手动输入或导入 CSV、Excel（.xlsx）。建议使用“姓名、部门”表头。未填写部门时记为“年会嘉宾”，重复的姓名和部门会自动合并。</div>
       </section>
 
       <section class="form-section">
@@ -1445,8 +1476,8 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     if (!Array.isArray(list)) return out;
     for (const item of list) {
       if (!item || typeof item !== 'object') continue;
-      const name = String(item.name == null ? '' : item.name).trim().slice(0, 24);
-      const dept = (String(item.dept == null ? '' : item.dept).trim() || '年会嘉宾').slice(0, 24);
+      const name = String(item.name == null ? '' : item.name).trim().slice(0, 64);
+      const dept = (String(item.dept == null ? '' : item.dept).trim() || '年会嘉宾').slice(0, 100);
       if (!name) continue;
       const key = name + '|' + dept;
       if (seen.has(key)) continue;
@@ -1455,23 +1486,320 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     }
     return out;
   }
-  function parseRoster(text) {
-    const out = [], seen = new Set();
-    String(text || '').split(/\r?\n/).forEach(line => {
-      line = line.trim();
-      if (!line) return;
-      const parts = line.split(/[,，\t;；|]+/).map(s => s.trim()).filter(Boolean);
-      if (!parts.length) return;
-      const name = parts[0].slice(0, 24);
-      const dept = (parts.slice(1).join(' ').trim() || '年会嘉宾').slice(0, 24);
-      if (!name) return;
-      const key = name + '|' + dept;
-      if (seen.has(key)) return;
-      seen.add(key);
-      out.push({ name, dept, no: out.length + 1 });
-    });
-    return out;
+  // CSV and Excel files are read locally in the browser.
+  const NAME_HEADERS = new Set(['姓名', '名字', '员工姓名', '人员姓名', '中文名', '参与人', '参与者', 'name', 'fullname', 'employeename']);
+  const DEPT_HEADERS = new Set(['部门', '所属部门', '部门名称', '所在部门', '组织部门', '组织', 'department', 'dept', 'division']);
+  const headerKey = value => String(value || '').trim().replace(/[\s_\-（）()]/g, '').toLowerCase();
+  const cleanCell = value => String(value == null ? '' : value).trim().replace(/\s*[\r\n]+\s*/g, ' ');
+
+  function detectDelimiter(text) {
+    const groups = [',，', '\t', ';；', '|'];
+    const counts = groups.map(() => 0);
+    let quoted = false, lines = 0;
+    for (let i = 0; i < text.length && lines < 12; i++) {
+      const ch = text[i];
+      if (ch === '"') {
+        if (quoted && text[i + 1] === '"') { i++; continue; }
+        quoted = !quoted;
+      } else if (!quoted) {
+        if (ch === '\n' || ch === '\r') {
+          lines++;
+          if (ch === '\r' && text[i + 1] === '\n') i++;
+        } else groups.forEach((group, j) => { if (group.includes(ch)) counts[j]++; });
+      }
+    }
+    return groups[counts.indexOf(Math.max(...counts))];
   }
+
+  function parseDelimitedRows(value, separators) {
+    const text = String(value || '').replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [], field = '', quoted = false, closed = false;
+    function endField() { row.push(field.trim()); field = ''; closed = false; }
+    function endRow() {
+      endField();
+      if (row.some(cell => cell !== '')) rows.push(row);
+      row = [];
+      if (rows.length > 50000) throw new Error('名单超过 50000 行，请拆分后导入。');
+    }
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (quoted) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') { field += '"'; i++; }
+          else { quoted = false; closed = true; }
+        } else field += ch;
+      } else if (separators.includes(ch)) endField();
+      else if (ch === '\n' || ch === '\r') {
+        endRow();
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+      } else if (ch === '"' && !field.trim() && !closed) { field = ''; quoted = true; }
+      else if (closed) {
+        if (!/\s/.test(ch)) throw new Error('CSV 引号格式有误，请检查后重试。');
+      } else field += ch;
+    }
+    if (quoted) throw new Error('CSV 引号未闭合，请检查后重试。');
+    if (field || row.length || closed) endRow();
+    return rows;
+  }
+
+  function rowsToParticipants(rows, manual = false) {
+    const nonempty = rows.filter(row => row.some(cell => cleanCell(cell)));
+    if (!nonempty.length) return [];
+    let nameCol = 0, deptCol = 1, start = 0;
+    for (let i = 0; i < Math.min(10, nonempty.length); i++) {
+      const keys = nonempty[i].map(headerKey);
+      const n = keys.findIndex(k => NAME_HEADERS.has(k));
+      const d = keys.findIndex(k => DEPT_HEADERS.has(k));
+      if (n >= 0 && (d >= 0 || i === 0)) {
+        nameCol = n; deptCol = d; start = i + 1; break;
+      }
+    }
+    const result = [];
+    for (let i = start; i < nonempty.length; i++) {
+      const row = nonempty[i];
+      const name = cleanCell(row[nameCol]);
+      const dept = cleanCell(manual && start === 0 ? row.slice(1).filter(Boolean).join(' ') : row[deptCol]) || '年会嘉宾';
+      if (!name) continue;
+      if (!manual && (name.length > 64 || dept.length > 100)) {
+        throw new Error('第 ' + (i + 1) + ' 行的姓名或部门过长。姓名最多 64 字，部门最多 100 字。');
+      }
+      result.push({ name, dept });
+    }
+    return normalizeParticipantList(result);
+  }
+
+  function parseRoster(text) {
+    try { return rowsToParticipants(parseDelimitedRows(text, ',，\t;；|'), true); }
+    catch (e) { return []; }
+  }
+
+  function serializeRoster(list) {
+    const quote = value => {
+      const text = String(value || '');
+      return /[",，\t;；|\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+    };
+    return list.map(p => quote(p.name) + ',' + quote(p.dept)).join('\n');
+  }
+
+  function readZipEntries(buffer) {
+    const bytes = new Uint8Array(buffer), view = new DataView(buffer);
+    let end = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50 && i + 22 + view.getUint16(i + 20, true) === bytes.length) {
+        end = i; break;
+      }
+    }
+    if (end < 0) throw new Error('无法读取 Excel 文件，请使用未加密的 .xlsx 文件。');
+    const count = view.getUint16(end + 10, true);
+    let pos = view.getUint32(end + 16, true);
+    const entries = new Map(), decoder = new TextDecoder('utf-8');
+    for (let i = 0; i < count; i++) {
+      if (pos + 46 > bytes.length || view.getUint32(pos, true) !== 0x02014b50) throw new Error('Excel 文件目录格式有误。');
+      const method = view.getUint16(pos + 10, true), size = view.getUint32(pos + 20, true);
+      const expanded = view.getUint32(pos + 24, true), nameLen = view.getUint16(pos + 28, true);
+      const extraLen = view.getUint16(pos + 30, true), commentLen = view.getUint16(pos + 32, true);
+      const offset = view.getUint32(pos + 42, true);
+      if (pos + 46 + nameLen + extraLen + commentLen > bytes.length) throw new Error('Excel 文件目录不完整。');
+      const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+      entries.set(name, { method, size, expanded, offset });
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    return {
+      has: name => entries.has(name),
+      async read(name) {
+        const entry = entries.get(name);
+        if (!entry) throw new Error('Excel 缺少工作表数据。');
+        if (entry.expanded > 64 * 1024 * 1024) throw new Error('工作表过大，请拆分后导入。');
+        const p = entry.offset;
+        if (p + 30 > bytes.length || view.getUint32(p, true) !== 0x04034b50) throw new Error('Excel 文件格式有误。');
+        const from = p + 30 + view.getUint16(p + 26, true) + view.getUint16(p + 28, true);
+        if (from + entry.size > bytes.length) throw new Error('Excel 文件数据不完整。');
+        const part = bytes.slice(from, from + entry.size);
+        let decoded;
+        if (entry.method === 0) decoded = part;
+        else if (entry.method === 8 && typeof DecompressionStream !== 'undefined') {
+          try {
+            const stream = new Blob([part]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+            decoded = new Uint8Array(await new Response(stream).arrayBuffer());
+          } catch (e) { throw new Error('无法解压 Excel，请使用新版 Chrome 或 Edge。'); }
+        } else throw new Error('当前浏览器无法解压 Excel，请使用新版 Chrome 或 Edge。');
+        return decoder.decode(decoded);
+      }
+    };
+  }
+
+  function xmlDocument(text) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error('Excel 表格内容格式有误。');
+    return doc;
+  }
+  const xmlNodes = (node, name) => Array.from(node.getElementsByTagNameNS('*', name));
+  const xmlText = node => xmlNodes(node, 't').map(el => el.textContent || '').join('');
+  function workbookPath(target) {
+    const parts = (target.startsWith('/') ? target.slice(1) : 'xl/' + target).split('/');
+    const out = [];
+    for (const part of parts) {
+      if (part === '..') out.pop();
+      else if (part && part !== '.') out.push(part);
+    }
+    return out.join('/');
+  }
+  async function openWorkbook(buffer) {
+    const zip = readZipEntries(buffer);
+    const workbook = xmlDocument(await zip.read('xl/workbook.xml'));
+    const rels = xmlDocument(await zip.read('xl/_rels/workbook.xml.rels'));
+    const targets = new Map(xmlNodes(rels, 'Relationship')
+      .filter(el => (el.getAttribute('Type') || '').endsWith('/worksheet'))
+      .map(el => [el.getAttribute('Id'), workbookPath(el.getAttribute('Target') || '')]));
+    const sheets = xmlNodes(workbook, 'sheet').map(el => ({
+      name: el.getAttribute('name') || '工作表',
+      path: targets.get(el.getAttribute('r:id') || el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id')),
+      hidden: el.getAttribute('state') === 'hidden' || el.getAttribute('state') === 'veryHidden'
+    })).filter(sheet => sheet.path);
+    if (!sheets.length) throw new Error('Excel 中没有可读取的工作表。');
+    let shared = [];
+    if (zip.has('xl/sharedStrings.xml')) {
+      shared = xmlNodes(xmlDocument(await zip.read('xl/sharedStrings.xml')), 'si').map(xmlText);
+    }
+    return {
+      sheets,
+      async rows(index) {
+        const doc = xmlDocument(await zip.read(sheets[index].path));
+        const rows = [];
+        for (const row of xmlNodes(doc, 'row')) {
+          const cells = [];
+          let next = 0;
+          for (const cell of xmlNodes(row, 'c')) {
+            const ref = (cell.getAttribute('r') || '').match(/^([A-Z]+)/i);
+            let col = next;
+            if (ref) {
+              col = 0;
+              for (const ch of ref[1].toUpperCase()) col = col * 26 + ch.charCodeAt(0) - 64;
+              col--;
+            }
+            next = col + 1;
+            if (col < 0 || col > 16383) continue;
+            const type = cell.getAttribute('t');
+            const value = xmlNodes(cell, 'v')[0];
+            const raw = value ? value.textContent || '' : '';
+            cells[col] = type === 's' ? (raw ? (shared[Number(raw)] || '') : '') : type === 'inlineStr' ? xmlText(cell) : raw;
+          }
+          if (cells.some(value => cleanCell(value))) rows.push(cells);
+          if (rows.length > 50000) throw new Error('名单超过 50000 行，请拆分后导入。');
+        }
+        return rows;
+      }
+    };
+  }
+
+  const rosterImport = { token: 0, book: null, pending: [] };
+  function resetRosterImport() {
+    rosterImport.token++;
+    rosterImport.book = null;
+    rosterImport.pending = [];
+    $('rosterFile').value = '';
+    $('rosterImportPanel').hidden = true;
+    $('rosterSheet').hidden = true;
+    $('rosterImportStatus').textContent = '';
+    $('rosterImportStatus').classList.remove('is-error');
+  }
+  function importStatus(message, error = false) {
+    const status = $('rosterImportStatus');
+    status.textContent = message;
+    status.classList.toggle('is-error', error);
+  }
+  function showImportPreview(rows) {
+    const people = rowsToParticipants(rows);
+    if (!people.length) throw new Error('未找到姓名，请检查文件中的姓名和部门列。');
+    rosterImport.pending = people;
+    $('rosterImportPreview').textContent = '识别 ' + people.length + ' 人 · ' +
+      people.slice(0, 3).map(p => p.name + ' / ' + p.dept).join('，') + (people.length > 3 ? ' 等' : '');
+    $('rosterImportPanel').hidden = false;
+    importStatus('请确认后替换或追加到当前名单。');
+  }
+  async function loadRosterSheet(index) {
+    const token = ++rosterImport.token;
+    $('rosterImportPanel').hidden = true;
+    rosterImport.pending = [];
+    importStatus('正在读取工作表…');
+    try {
+      const rows = await rosterImport.book.rows(index);
+      if (token !== rosterImport.token || openModalId !== 'settingsModal') return;
+      showImportPreview(rows);
+    } catch (e) {
+      if (token === rosterImport.token) importStatus(e.message || '读取工作表失败。', true);
+    }
+  }
+  async function readRosterFile(file) {
+    resetRosterImport();
+    if (!file) return;
+    const token = ++rosterImport.token;
+    if (file.size > 20 * 1024 * 1024) { importStatus('文件超过 20 MB，请拆分后导入。', true); return; }
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (ext !== 'csv' && ext !== 'xlsx') { importStatus('请选择 CSV 或 .xlsx 文件。', true); return; }
+    importStatus('正在读取文件…');
+    try {
+      const buffer = await file.arrayBuffer();
+      if (token !== rosterImport.token || openModalId !== 'settingsModal') return;
+      if (ext === 'csv') {
+        const bytes = new Uint8Array(buffer);
+        let text;
+        if (bytes[0] === 0xff && bytes[1] === 0xfe) text = new TextDecoder('utf-16le').decode(bytes);
+        else if (bytes[0] === 0xfe && bytes[1] === 0xff) text = new TextDecoder('utf-16be').decode(bytes);
+        else {
+          try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+          catch (e) { text = new TextDecoder('gb18030').decode(bytes); }
+        }
+        showImportPreview(parseDelimitedRows(text, detectDelimiter(text)));
+      } else {
+        const book = await openWorkbook(buffer);
+        if (token !== rosterImport.token || openModalId !== 'settingsModal') return;
+        rosterImport.book = book;
+        const select = $('rosterSheet');
+        select.replaceChildren();
+        book.sheets.forEach((sheet, i) => {
+          const option = document.createElement('option');
+          option.value = String(i); option.textContent = sheet.name + (sheet.hidden ? '（隐藏）' : '');
+          select.appendChild(option);
+        });
+        select.value = String(Math.max(0, book.sheets.findIndex(sheet => !sheet.hidden)));
+        select.hidden = book.sheets.length <= 1;
+        await loadRosterSheet(Number(select.value));
+      }
+    } catch (e) {
+      if (token === rosterImport.token) importStatus(e.message || '读取文件失败。', true);
+    }
+  }
+  function applyRosterImport(append) {
+    if (!rosterImport.pending.length) return;
+    const existing = append ? parseRoster($('inputRoster').value) : [];
+    const people = normalizeParticipantList(existing.concat(rosterImport.pending));
+    $('inputRoster').value = serializeRoster(people);
+    resetRosterImport();
+    updateSettingsPreview();
+    importStatus('已写入 ' + people.length + ' 人，请检查后保存设置。');
+  }
+  function bindRosterImport() {
+    $('rosterTemplate').addEventListener('click', () => {
+      const blob = new Blob(['\uFEFF姓名,部门\r\n陈嘉宁,技术研发部\r\n林知夏,产品设计部\r\n'], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = '人员名单模板.csv';
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    });
+    $('rosterImportBtn').addEventListener('click', () => $('rosterFile').click());
+    $('rosterFile').addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (file) readRosterFile(file);
+    });
+    $('rosterSheet').addEventListener('change', e => { if (rosterImport.book) loadRosterSheet(Number(e.target.value)); });
+    $('rosterReplace').addEventListener('click', () => applyRosterImport(false));
+    $('rosterAppend').addEventListener('click', () => applyRosterImport(true));
+    $('rosterCancel').addEventListener('click', resetRosterImport);
+  }
+
   function defaultData() {
     const participants = DEFAULT_PARTICIPANTS.map(([name, dept]) => ({ name, dept }));
     return {
@@ -1505,9 +1833,9 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
           if (!w || typeof w !== 'object') return;
           const def = PRIZE_MAP[w.prizeId];
           if (!def) return;
-          const name = String(w.name == null ? '' : w.name).trim().slice(0, 24);
+          const name = String(w.name == null ? '' : w.name).trim().slice(0, 64);
           if (!name) return;
-          const dept = (String(w.dept == null ? '' : w.dept).trim() || '年会嘉宾').slice(0, 24);
+          const dept = (String(w.dept == null ? '' : w.dept).trim() || '年会嘉宾').slice(0, 100);
           const ts = Number(w.ts) || Date.now();
           list.push({ name, dept, prizeId: def.id, prizeName: def.name, ts });
         });
@@ -1531,7 +1859,26 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
         prizeCounts: settings.prizeCounts,
         winners: winners.map(w => ({ name: w.name, dept: w.dept, prizeId: w.prizeId, ts: w.ts }))
       }));
-    } catch (e) {}
+      const warning = $('storageWarning');
+      if (warning) warning.remove();
+      return true;
+    } catch (e) {
+      if (!$('storageWarning')) {
+        const warning = document.createElement('div');
+        warning.id = 'storageWarning';
+        warning.className = 'storage-warning';
+        warning.setAttribute('role', 'alert');
+        const message = document.createElement('span');
+        message.textContent = '浏览器未能保存最新数据，请检查本地存储空间，并及时导出中奖记录。';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = '关闭';
+        close.addEventListener('click', () => warning.remove());
+        warning.append(message, close);
+        document.body.appendChild(warning);
+      }
+      return false;
+    }
   }
 
   function getPrizeDef(id) { return PRIZE_MAP[id] || null; }
@@ -2931,9 +3278,10 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
   }
   function openSettings() {
     if (mode === 'spinning') { toast('抽奖进行中，请稍候再设置'); return; }
+    resetRosterImport();
     $('inputBrandCn').value = settings.brandCn;
     $('inputBrandEn').value = settings.brandEn;
-    $('inputRoster').value = settings.participants.map(p => `${p.name},${p.dept}`).join('\n');
+    $('inputRoster').value = serializeRoster(settings.participants);
     buildPrizeEditors();
     hideSettingsError();
     updateSettingsPreview();
@@ -2950,7 +3298,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     const brandCn = ($('inputBrandCn').value.trim() || '瑞达之夜').slice(0, 12);
     const brandEn = ($('inputBrandEn').value.trim() || 'CHINA RIDA ANNUAL GALA').toUpperCase().slice(0, 24);
     const participants = parseRoster($('inputRoster').value);
-    if (!participants.length) { showErr('参与名单不能为空，请至少输入一位参与者。', $('inputRoster')); return; }
+    if (!participants.length) { showErr('参与名单为空或格式有误，请检查姓名和引号。', $('inputRoster')); return; }
     const counts = {};
     let total = 0;
     for (const def of PRIZE_DEFS) {
@@ -2968,7 +3316,13 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
       total += n;
     }
 
+    const previousSettings = settings;
     settings = { brandCn, brandEn, participants, prizeCounts: counts };
+    if (!saveData()) {
+      settings = previousSettings;
+      showErr('无法保存名单，请检查浏览器本地存储空间。');
+      return;
+    }
     // Reset any current reveal/spin UI; keep existing winners.
     mode = 'idle'; currentWinner = null; spin = null;
     stageEl.classList.remove('is-spinning', 'is-revealed');
@@ -2982,7 +3336,6 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     reelPool = getEligible();
     cursor = reelPool.length ? secureRandomInt(reelPool.length) : 0;
     reelEl._emptyFor = null;
-    saveData();
     hideSettingsError();
     closeModalLayer('settingsModal');
     refreshUI();
@@ -3144,6 +3497,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
         try { const p = Sound.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
       }
     });
+    bindRosterImport();
     drawBtn.addEventListener('click', handleDraw);
     coreEl.addEventListener('click', handleDraw);
     $('settingsBtn').addEventListener('click', openSettings);
