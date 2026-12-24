@@ -1066,6 +1066,12 @@ html[data-theme="light"] .toast { background: #fff; border-color: #bfd5e5; color
 html[data-theme="light"] .toast svg { color: #377ba8; }
 html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:focus-visible, html[data-theme="light"] textarea:focus-visible { outline-color: #2874a7; }
 
+.prize-empty { padding: 22px 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.stage-empty { display: none; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); flex-direction: column; align-items: center; gap: 12px; color: var(--muted); text-align: center; white-space: nowrap; }
+.stage-empty svg { width: 54px; height: 54px; }
+.stage.has-no-prizes .core { visibility: hidden; }
+.stage.has-no-prizes .stage-empty { display: flex; }
+.stage.has-no-prizes .stage-sub .rem, .stage.has-no-prizes .stage-sub .dot { display: none; }
 </style>
 </head>
 <body>
@@ -1194,6 +1200,11 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
         <div class="shockwaves" id="shockwaves" aria-hidden="true"></div>
       </div>
 
+      <div class="stage-empty" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16v12H4zM3 5h18v3H3zM12 5v15"/></svg>
+        <span>设置奖项席位后即可抽奖</span>
+      </div>
+
       <div class="actions">
         <div class="cta-wrap">
           <span class="cta-halo" aria-hidden="true"></span>
@@ -1268,7 +1279,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
       <section class="form-section">
         <div class="form-label-row">
           <div class="form-label">奖项席位</div>
-          <div class="form-hint">数字键 1–5 可快速切换奖项；席位为 0 表示不开放该奖项；抽取顺序自幸运奖逐级向上至特等奖</div>
+          <div class="form-hint">数字键对应抽奖页显示顺序；席位为 0 的奖项会隐藏；抽取顺序自下而上</div>
         </div>
         <div class="prize-edit-grid" id="prizeEditGrid"></div>
         <div class="form-summary">
@@ -1483,14 +1494,11 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
       let participants = normalizeParticipantList(parsed.participants);
       if (!participants.length) participants = fallback.participants;
       const counts = {};
-      let countTotal = 0;
       PRIZE_DEFS.forEach(def => {
         const raw = parsed.prizeCounts && parsed.prizeCounts[def.id];
         const n = Number(raw);
         counts[def.id] = (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(n)) ? clamp(Math.round(n), 0, 999) : DEFAULT_COUNTS[def.id];
-        countTotal += counts[def.id];
       });
-      if (countTotal <= 0) PRIZE_DEFS.forEach(def => { counts[def.id] = DEFAULT_COUNTS[def.id]; });
       const list = [];
       if (Array.isArray(parsed.winners)) {
         parsed.winners.forEach(w => {
@@ -1531,6 +1539,9 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
   function getRemaining(prizeId) {
     const total = Number(settings.prizeCounts[prizeId]) || 0;
     return Math.max(0, total - getDrawn(prizeId));
+  }
+  function configuredPrizes() {
+    return PRIZE_DEFS.filter(d => (Number(settings.prizeCounts[d.id]) || 0) > 0);
   }
   function hasAnyRemaining() { return PRIZE_DEFS.some(d => getRemaining(d.id) > 0); }
   function firstAvailablePrize() {
@@ -2641,18 +2652,28 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     document.title = `${settings.brandCn} · 年会幸运大抽奖`;
   }
   function ensureActivePrize() {
+    const configured = configuredPrizes();
+    if (!configured.length) { activePrizeId = null; return; }
     const cur = getPrizeDef(activePrizeId);
-    if (mode !== 'spinning' && mode !== 'revealed') {
-      if (!cur || getRemaining(cur.id) <= 0) {
-        const next = firstAvailablePrize();
-        activePrizeId = next ? next.id : (cur ? cur.id : 'lucky');
-      }
-    } else if (!cur) {
-      activePrizeId = 'lucky';
+    if (!cur || !configured.some(p => p.id === cur.id)) {
+      activePrizeId = (firstAvailablePrize() || configured[0]).id;
+    } else if (mode !== 'spinning' && mode !== 'revealed' && getRemaining(cur.id) <= 0) {
+      const next = firstAvailablePrize();
+      if (next) activePrizeId = next.id;
     }
   }
   function renderStageMeta() {
-    const prize = getPrizeDef(activePrizeId) || PRIZE_DEFS[0];
+    const prize = getPrizeDef(activePrizeId);
+    const empty = !configuredPrizes().length;
+    stageEl.classList.toggle('has-no-prizes', empty);
+    if (empty || !prize) {
+      $('stageEn').textContent = 'PRIZE SETTINGS';
+      $('stageEyebrowCn').textContent = '等待设置';
+      $('stageName').textContent = '暂无奖项';
+      $('stageTagline').textContent = '请在名单与设置中启用奖项';
+      $('stageRemaining').textContent = '0';
+      return;
+    }
     const rem = getRemaining(prize.id);
     stageEl.style.setProperty('--tier', prize.color);
     $('stageEn').textContent = prize.en;
@@ -2666,22 +2687,22 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     let configured = 0;
     for (const p of PRIZE_DEFS) {
       const total = Number(settings.prizeCounts[p.id]) || 0;
+      if (total <= 0) continue;
+      configured++;
       const drawn = getDrawn(p.id);
       const rem = Math.max(0, total - drawn);
-      const done = total > 0 && rem === 0;
-      const off = total === 0;
-      const active = p.id === activePrizeId && !done && !off;
-      if (!off) configured++;
-      const pct = total > 0 ? Math.min(100, (drawn / total) * 100) : 0;
-      const disabled = (off || done || mode === 'spinning') ? 'disabled' : '';
-      html += `<button class="prize-card${active ? ' is-active' : ''}${done ? ' is-done' : ''}${off ? ' is-off' : ''}" style="--c:${p.color}" data-prize="${p.id}" type="button" ${disabled} title="${esc(p.name)} · 剩余 ${rem} 席">
+      const done = rem === 0;
+      const active = p.id === activePrizeId && !done;
+      const pct = Math.min(100, (drawn / total) * 100);
+      const disabled = (done || mode === 'spinning') ? 'disabled' : '';
+      html += `<button class="prize-card${active ? ' is-active' : ''}${done ? ' is-done' : ''}" style="--c:${p.color}" data-prize="${p.id}" type="button" ${disabled} title="${esc(p.name)} · 剩余 ${rem} 席">
         <span class="prize-icon">${ICONS[p.icon]}<span class="prize-check">${ICONS.check}</span></span>
         <span class="prize-info"><span class="prize-name">${p.name}</span><span class="prize-en">${p.en}</span></span>
         <span class="prize-count"><b>${rem}</b><em>/${total}</em></span>
         <span class="prize-bar"><i style="width:${pct.toFixed(2)}%"></i></span>
       </button>`;
     }
-    prizeListEl.innerHTML = html;
+    prizeListEl.innerHTML = html || '<div class="prize-empty">暂无启用的奖项</div>';
     $('prizeCountLabel').textContent = `${configured} 个奖项`;
   }
   function emptyFeedHtml() {
@@ -2904,7 +2925,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     });
     $('settingsSummary').innerHTML = `奖池共 <b>${total}</b> 席 · 参与 <b>${roster.length}</b> 人`;
     const warnEl = $('settingsWarn');
-    if (total <= 0) warnEl.textContent = '至少需要设置 1 个奖项席位';
+    if (total <= 0) warnEl.textContent = '所有奖项均已停用，抽奖页将隐藏奖项';
     else if (total > roster.length) warnEl.textContent = `奖池席位多于参与人数，将有 ${total - roster.length} 席无法抽出`;
     else warnEl.textContent = '';
   }
@@ -2946,7 +2967,6 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
       counts[def.id] = n;
       total += n;
     }
-    if (total <= 0) { showErr('至少需要设置 1 个奖项席位。'); return; }
 
     settings = { brandCn, brandEn, participants, prizeCounts: counts };
     // Reset any current reveal/spin UI; keep existing winners.
@@ -2957,7 +2977,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     const cur = getPrizeDef(activePrizeId);
     if (!cur || getRemaining(cur.id) <= 0) {
       const next = firstAvailablePrize();
-      activePrizeId = next ? next.id : 'lucky';
+      activePrizeId = next ? next.id : (configuredPrizes()[0]?.id || null);
     }
     reelPool = getEligible();
     cursor = reelPool.length ? secureRandomInt(reelPool.length) : 0;
@@ -2993,7 +3013,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     reelEl.classList.remove('is-revealed');
     slotEls.forEach(el => { el.classList.remove('is-winner', 'is-front'); el.style.opacity = ''; el.style.filter = ''; });
     const next = firstAvailablePrize();
-    activePrizeId = next ? next.id : 'lucky';
+    activePrizeId = next ? next.id : (configuredPrizes()[0]?.id || null);
     reelPool = getEligible();
     cursor = reelPool.length ? secureRandomInt(reelPool.length) : 0;
     reelEl._emptyFor = null;
@@ -3197,7 +3217,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
       if (k === 'f') { e.preventDefault(); toggleFullscreen(); }
       else if (k === 'm') { e.preventDefault(); toggleSound(); }
       else if (/^[1-5]$/.test(e.key)) {
-        const def = PRIZE_DEFS[Number(e.key) - 1];
+        const def = configuredPrizes()[Number(e.key) - 1];
         if (def) selectPrize(def.id, { focusAfter: false });
       }
     });
@@ -3253,7 +3273,7 @@ html[data-theme="light"] button:focus-visible, html[data-theme="light"] input:fo
     prizeListEl = $('prizeList');
     feedEl = $('feed');
 
-    activePrizeId = (firstAvailablePrize() || PRIZE_MAP.lucky).id;
+    activePrizeId = (firstAvailablePrize() || configuredPrizes()[0] || {}).id || null;
 
     buildTicks();
     buildSlots();
